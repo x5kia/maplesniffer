@@ -8,15 +8,16 @@
 namespace maple {
 
 MapleStream::MapleStream(bool outbound, uint16_t build, uint8_t locale,
-                         const uint8_t iv[4], uint8_t subVersion, bool extraCipher)
-    : outbound_(outbound)
+                         const uint8_t iv[4], uint8_t subVersion, bool extraCipher,
+                         bool skipHeaderConfirm)
+    : outbound_(outbound), skipHeaderConfirm_(skipHeaderConfirm)
 {
-    // TWMS: outbound uses version directly, inbound uses 0xFFFF - version
+    // TWMS / Classic TW 300: outbound uses version directly, inbound uses 0xFFFF - version
     uint16_t aesVersion = outbound ? build : static_cast<uint16_t>(0xFFFF - build);
     aes_ = std::make_unique<MapleAES>(aesVersion, locale, iv, subVersion);
 
-    // ExtraCipher = true for game server (non-8484 port)
-    // Inbound on game server uses NEW_DATA_SHIFT instead of AES
+    // ExtraCipher = true for modern TWMS game server (locale 6)
+    // Classic TW 300 (locale 4) 雙向均走標準 AES-256-ECB + IV morph，不使用 NEW_DATA_SHIFT
     if (extraCipher && !outbound) {
         useNewDataShift_ = true;
     }
@@ -51,7 +52,9 @@ std::optional<DecryptedPacket> MapleStream::tryRead(double timestamp) {
     if (dead_ || cursor_ < expectedDataSize_) return std::nullopt;
 
     // Validate header — IV-synced stream, cannot resync on failure
-    if (!aes_->confirmHeader(buffer_.data())) {
+    // Classic TW 300 outbound 的 check bytes 為 0x0003 而非 build (300)，
+    // 因此當 skipHeaderConfirm_ 為 true 時改由後續長度範圍驗證 framing
+    if (!skipHeaderConfirm_ && !aes_->confirmHeader(buffer_.data())) {
         cursor_ = 0;
         dead_ = true;
         return std::nullopt;
@@ -64,6 +67,11 @@ std::optional<DecryptedPacket> MapleStream::tryRead(double timestamp) {
 
     // Get packet payload length
     int packetSize = MapleAES::getPacketLength(buffer_.data(), cursor_);
+    if (packetSize <= 0 || packetSize > 100000) {
+        cursor_ = 0;
+        dead_ = true;
+        return std::nullopt;
+    }
     expectedDataSize_ = packetSize + headerLength;
     if (cursor_ < expectedDataSize_) return std::nullopt;
 

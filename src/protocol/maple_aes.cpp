@@ -106,8 +106,9 @@ MapleAES::MapleAES(uint16_t version, uint8_t locale, const uint8_t iv[4], uint8_
         keyVersion = static_cast<uint16_t>(0xFFFF - version);
     }
 
-    // TWMS (locale 6): generate key from secret keys
-    if (locale == 6) {
+    // TWMS (locale 6) 與 Classic TW build 300 (locale 4) 均使用 TW secretKeys 推導 AES-256 金鑰
+    // 例如 build 300 -> 300 % 20 == 0 -> secretKeys_[0]
+    if (locale == 6 || locale == 4) {
         aesKey_ = generateTWKey(keyVersion);
     } else {
         // Fallback to default key

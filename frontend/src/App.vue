@@ -26,8 +26,9 @@ import ByteInspector from './components/ByteInspector.vue'
 
 const interfaces = ref<NetworkInterface[]>([])
 const selectedInterface = ref('')
-const portMin = ref(8484)
-const portMax = ref(9999)
+// 對齊 Classic TW build 300 驗證埠號 (18.178.210.66:8587)
+const portMin = ref(8587)
+const portMax = ref(8587)
 const status = ref<Status>({ capturing: false, packetCount: 0, interface: '', filter: '' })
 const packets = ref<PacketInfo[]>([])
 const error = ref('')
@@ -556,8 +557,15 @@ const pagedPackets = computed(() => {
 })
 
 function buildFilter(): string {
+  // 單一埠號時對齊 classic_tw_300 的 BPF 語法：tcp port 8587
+  if (portMin.value === portMax.value) {
+    return `tcp port ${portMin.value}`
+  }
   return `tcp portrange ${portMin.value}-${portMax.value}`
 }
+
+// classic_tw_300 實測本機乙太網路介面（若無已儲存設定且介面存在則優先預選）
+const CLASSIC_TW_DEFAULT_IFACE = '\\Device\\NPF_{F00F91BF-2F8E-4D9B-8415-8542B1EB2FD3}'
 
 async function loadInterfaces() {
   try {
@@ -565,6 +573,8 @@ async function loadInterfaces() {
     const saved = localStorage.getItem('maple_interface')
     if (saved && interfaces.value.some(i => i.name === saved)) {
       selectedInterface.value = saved
+    } else if (interfaces.value.some(i => i.name === CLASSIC_TW_DEFAULT_IFACE)) {
+      selectedInterface.value = CLASSIC_TW_DEFAULT_IFACE
     } else if (interfaces.value.length > 0 && !selectedInterface.value) {
       selectedInterface.value = interfaces.value[0].name
     }
@@ -674,10 +684,26 @@ const activeImporterSession = computed(() => {
 const handshakeFields = computed((): ParsedField[] => {
   const pkt = selectedPacket.value
   if (!pkt || !pkt.isHandshake) return []
+
+  const subVer = pkt.subVersion ?? ''
+  // Classic TW build 300 為 34-byte 握手：patch 為 UTF-16LE (strLen * 2 bytes)，
+  // 後續依序為 sendIV (4B)、recvIV (4B)、locale (1B)
+  const isClassicUtf16 = pkt.length >= 6 + subVer.length * 2 + 9 && pkt.locale === 4
+  const subVerByteLen = isClassicUtf16 ? subVer.length * 2 : subVer.length
+  const sendIvOffset = 6 + subVerByteLen
+  const recvIvOffset = sendIvOffset + 4
+  const localeOffset = recvIvOffset + 4
+
+  const bytes = hexBytes.value
+  const sliceHex = (offset: number, len: number) =>
+    bytes.length >= offset + len ? bytes.slice(offset, offset + len).join(' ') : ''
+
   return [
     { name: 'version', type: 'short', value: pkt.version ?? 0, offset: 2, length: 2 },
-    { name: 'subVersion', type: 'string', value: pkt.subVersion ?? '', offset: 6, length: (pkt.subVersion ?? '').length },
-    { name: 'locale', type: 'byte', value: pkt.locale ?? 0, offset: 0, length: 1 },
+    { name: 'subVersion', type: 'string', value: subVer, offset: 6, length: subVerByteLen },
+    { name: 'sendIV', type: 'bytes', value: sliceHex(sendIvOffset, 4), offset: sendIvOffset, length: 4 },
+    { name: 'recvIV', type: 'bytes', value: sliceHex(recvIvOffset, 4), offset: recvIvOffset, length: 4 },
+    { name: 'locale', type: 'byte', value: pkt.locale ?? 0, offset: localeOffset, length: 1 },
   ]
 })
 

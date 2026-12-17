@@ -257,18 +257,47 @@ std::optional<DecryptedPacket> Session::tryDetectHandshake(double timestamp) {
     uint8_t localIV[4]{};
     uint8_t remoteIV[4]{};
     uint8_t serverLocale = 0;
+    bool isClassicUtf16 = false;
 
     if (size > 0x10) {
-        // Standard handshake
+        // Standard handshake (或 Classic TW 300 的 34-byte UTF-16LE handshake)
         int minRequired = 2 + 2 + 0 + 4 + 4 + 1;
         if (totalLen < pos + minRequired) return std::nullopt;
 
         version = static_cast<uint16_t>(p[pos] | (p[pos + 1] << 8)); pos += 2;
 
         uint16_t strLen = static_cast<uint16_t>(p[pos] | (p[pos + 1] << 8)); pos += 2;
-        if (strLen > 100 || totalLen < pos + strLen + 4 + 4 + 1) return std::nullopt;
+        if (strLen > 100) return std::nullopt;
 
-        patchLocation.assign(reinterpret_cast<const char*>(p + pos), strLen); pos += strLen;
+        // 偵測 Classic TW build 300 格式：patch 字串為 UTF-16LE（strLen 為 code unit 數，佔 strLen * 2 bytes）
+        // 且封包總長大於標準 ASCII 握手長度（Classic 300 含 13 bytes trailing，總長 34 bytes）
+        bool looksUtf16Le = (strLen > 0 &&
+                             hsTotal > pos + strLen + 4 + 4 + 1 &&
+                             hsTotal >= pos + strLen * 2 + 4 + 4 + 1);
+        if (looksUtf16Le) {
+            for (int i = 0; i < strLen; i++) {
+                uint8_t lo = p[pos + i * 2];
+                uint8_t hi = p[pos + i * 2 + 1];
+                if (hi != 0x00 || lo < 0x20 || lo > 0x7E) {
+                    looksUtf16Le = false;
+                    break;
+                }
+            }
+        }
+
+        if (looksUtf16Le) {
+            isClassicUtf16 = true;
+            patchLocation.reserve(strLen);
+            for (int i = 0; i < strLen; i++) {
+                patchLocation.push_back(static_cast<char>(p[pos + i * 2]));
+            }
+            pos += strLen * 2;
+        } else {
+            if (totalLen < pos + strLen + 4 + 4 + 1) return std::nullopt;
+            patchLocation.assign(reinterpret_cast<const char*>(p + pos), strLen);
+            pos += strLen;
+        }
+
         std::memcpy(localIV, p + pos, 4); pos += 4;
         std::memcpy(remoteIV, p + pos, 4); pos += 4;
         serverLocale = p[pos]; pos += 1;
@@ -307,12 +336,19 @@ std::optional<DecryptedPacket> Session::tryDetectHandshake(double timestamp) {
         extraCipher = (patchLocation.find(':') == std::string::npos);
     }
 
+    // Classic TW 300 (locale 4 / UTF-16LE handshake):
+    // - 雙向皆走 AES-256-ECB + IV morph (extraCipher = false)
+    // - outbound header check bytes 為 0x0003 而非 build (300)，因此跳過 outbound confirmHeader
+    bool skipOutboundHeaderConfirm = isClassicUtf16 || (serverLocale == 4);
+
     isLoginServer_ = (serverPort == LOGIN_PORT);
     std::memcpy(sendIV_, localIV, 4);
     std::memcpy(recvIV_, remoteIV, 4);
 
-    outboundStream_ = std::make_unique<MapleStream>(true, version_, locale_, sendIV_, subVersion, extraCipher);
-    inboundStream_ = std::make_unique<MapleStream>(false, version_, locale_, recvIV_, subVersion, extraCipher);
+    outboundStream_ = std::make_unique<MapleStream>(
+        true, version_, locale_, sendIV_, subVersion, extraCipher, skipOutboundHeaderConfirm);
+    inboundStream_ = std::make_unique<MapleStream>(
+        false, version_, locale_, recvIV_, subVersion, extraCipher, false);
     initialized_ = true;
 
     // Build handshake display packet

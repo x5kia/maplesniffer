@@ -33,7 +33,8 @@ struct DecryptedPacket {
 class MapleStream {
 public:
     MapleStream(bool outbound, uint16_t build, uint8_t locale,
-                const uint8_t iv[4], uint8_t subVersion, bool extraCipher);
+                const uint8_t iv[4], uint8_t subVersion, bool extraCipher,
+                bool skipHeaderConfirm = false);
 
     // Append TCP payload data to internal buffer
     void append(const uint8_t* data, int len);
@@ -56,8 +57,9 @@ public:
 
 private:
     bool outbound_;
-    bool useNewDataShift_ = false;  // inbound on game server (non-8484)
-    bool dead_ = false;             // stream desynchronized, no further reads
+    bool useNewDataShift_ = false;    // inbound on game server (non-8484)
+    bool skipHeaderConfirm_ = false;  // Classic TW 300 outbound header check bytes differ from build
+    bool dead_ = false;               // stream desynchronized, no further reads
     std::unique_ptr<MapleAES> aes_;
     std::vector<uint8_t> buffer_;
     int cursor_ = 0;
